@@ -1,9 +1,12 @@
 import { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
+import { isValidObjectId } from "mongoose";
+import { getJwtSecret } from "../config/env";
+import { User } from "../models/User";
 
 export interface AuthRequest extends Request {
   user?: {
-    userId: number; // Allow both
+    userId: number;
     email: string;
     userRole: string;
     companyId: number;
@@ -11,39 +14,53 @@ export interface AuthRequest extends Request {
   };
 }
 
-export const authenticateToken = (
+export const authenticateToken = async (
   req: Request,
   res: Response,
   next: NextFunction,
-): void => {
+): Promise<void> => {
   const fromCookie = req.cookies?.token;
   const fromHeader = req.headers.authorization;
-
 
   const token = fromCookie || fromHeader?.split(" ")[1];
 
   if (!token) {
+    res.status(401).json({ message: "Authentication required" });
     return;
   }
 
+  let payload: jwt.JwtPayload;
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET!) as any;
-
-    // Force the userId to be a number here just in case the token has a string
-    (req as AuthRequest).user = {
-      ...decoded,
-      userId: Number(decoded.userId),
-      companyId: Number(decoded.companyId),
-    };
-
-    next();
-  } catch (err: any) {
-    // LOG THE ERROR so you can see it in your terminal
-    res
-      .status(403)
-      .json({ message: "Invalid or expired token", detail: err.message });
+    payload = jwt.verify(token, getJwtSecret(), {
+      algorithms: ["HS256"],
+    }) as jwt.JwtPayload;
+  } catch {
+    res.status(403).json({ message: "Invalid or expired token" });
     return;
   }
+
+  // Read the user on every request, so that a deleted account, a new role or
+  // a new password takes effect at once. A database error goes to the error
+  // handler in app.ts.
+  const user =
+    typeof payload.sub === "string" && isValidObjectId(payload.sub)
+      ? await User.findById(payload.sub).select("+tokenVersion")
+      : null;
+
+  if (!user || user.tokenVersion !== payload.tokenVersion) {
+    res.status(403).json({ message: "Invalid or expired token" });
+    return;
+  }
+
+  (req as AuthRequest).user = {
+    userId: user.userId,
+    email: user.email,
+    userRole: user.userRole,
+    companyId: user.companyId,
+    fullname: user.fullname,
+  };
+
+  next();
 };
 
 export const isAdmin = (

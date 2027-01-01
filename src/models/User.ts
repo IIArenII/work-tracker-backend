@@ -1,12 +1,16 @@
 import { Schema, model, Document } from "mongoose";
 
+export const USER_ROLES = ["admin", "supervisor", "worker"] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
 export interface IUser extends Document {
   userId: number;
   email: string;
   fullname: string;
   hashedPassword: string;
-  userRole: "admin" | "supervisor" | "worker";
+  userRole: UserRole;
   companyId: number;
+  tokenVersion: number; // Raised on password change to end older sessions
   createdAt: Date;
   updatedAt: Date;
 }
@@ -19,10 +23,11 @@ const UserSchema = new Schema<IUser>(
     hashedPassword: { type: String, required: true },
     userRole: {
       type: String,
-      enum: ["admin", "supervisor", "worker"],
+      enum: USER_ROLES,
       required: true,
     },
     companyId: { type: Number, required: true },
+    tokenVersion: { type: Number, default: 0, select: false },
   },
   {
     timestamps: true,
