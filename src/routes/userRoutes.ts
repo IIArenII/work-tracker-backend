@@ -2,8 +2,9 @@ import express, { Request, Response } from "express";
 import bcrypt from "bcrypt";
 import { User } from "../models/User";
 import { Task } from "../models/Task";
-import { authenticateToken, isAdmin, isAdminOrSupervisor, AuthRequest } from "../middleware/auth";
+import { authenticateToken, isAdmin, isAdminOrSupervisor, refuseDemoWrites, AuthRequest } from "../middleware/auth";
 import { isIdUsedByOtherCompany } from "../utils/companyScope";
+import { visibleEmail } from "../utils/demoAccounts";
 import {
   escapeRegex,
   isDuplicateKeyError,
@@ -27,7 +28,7 @@ router.param("userId", (req, res, next, value) => {
   next();
 });
 
-router.use(authenticateToken as any);
+router.use(authenticateToken as any, refuseDemoWrites);
 
 // ----------------------
 // POST /api/users/register
@@ -174,6 +175,9 @@ router.get("/search", isAdminOrSupervisor as any, async (req: Request, res: Resp
     }
 
     const users = await User.find(filter, { hashedPassword: 0 }).limit(10);
+    for (const user of users) {
+      user.email = visibleEmail(user.email, authReq.user!.isDemo);
+    }
     res.json(users);
   } catch (error) {
     console.error("Error searching users:", error);
@@ -212,7 +216,7 @@ router.get(
           return {
             userId: worker.userId,
             fullname: worker.fullname,
-            email: worker.email,
+            email: visibleEmail(worker.email, authReq.user!.isDemo),
             userRole: worker.userRole,
             stats: {
               total,
