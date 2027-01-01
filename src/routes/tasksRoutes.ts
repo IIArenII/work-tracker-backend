@@ -1,11 +1,22 @@
 import express, { Request, Response } from "express";
 import { Task } from "../models/Task";
+import { User } from "../models/User";
 import { authenticateToken, isAdminOrSupervisor, AuthRequest } from "../middleware/auth";
+import { companyTaskFilter } from "../utils/companyScope";
+import { isNonEmptyString, parseDate, parseId } from "../utils/validation";
 
 const router = express.Router();
 
-const toInt = (val: string | string[]): number =>
-  parseInt(Array.isArray(val) ? val[0] : val);
+const VALID_STATUSES = ["toDo", "inProgress", "done", "failed"];
+
+// Every :taskId must be a positive integer.
+router.param("taskId", (req, res, next, value) => {
+  if (parseId(value) === null) {
+    res.status(400).json({ message: "Invalid task id" });
+    return;
+  }
+  next();
+});
 
 router.use(authenticateToken as any);
 
@@ -24,16 +35,35 @@ router.post(
         return res.status(400).json({ message: "All fields are required" });
       }
 
+      const assigneeId = parseId(workerId);
+      const dueDate = parseDate(date);
+      if (
+        assigneeId === null ||
+        dueDate === null ||
+        !isNonEmptyString(title) ||
+        !isNonEmptyString(description)
+      ) {
+        return res.status(400).json({ message: "Invalid field value" });
+      }
+
+      const assignee = await User.exists({
+        userId: assigneeId,
+        companyId: authReq.user!.companyId,
+      });
+      if (!assignee) {
+        return res.status(400).json({ message: "Worker not found" });
+      }
+
       const taskId = Math.floor(Date.now() / 1000);
 
       const newTask = await Task.create({
         taskId,
         title,
         description,
-        dueDate: new Date(date),
+        dueDate,
         status: "toDo",
         inTime: true,
-        assigneeId: Number(workerId),
+        assigneeId,
         assignorId: authReq.user!.userId, // from token
       });
 
@@ -42,9 +72,9 @@ router.post(
         message: "Task created successfully",
         task: newTask,
       });
-    } catch (error: any) {
+    } catch (error) {
       console.error("Error creating task:", error);
-      res.status(500).json({ message: "Error creating task", detail: error.message });
+      res.status(500).json({ message: "Error creating task" });
     }
   }
 );
@@ -56,8 +86,10 @@ router.get(
   "/",
   isAdminOrSupervisor as any,
   async (req: Request, res: Response) => {
+    const authReq = req as AuthRequest;
     try {
       const tasks = await Task.aggregate([
+        { $match: await companyTaskFilter(authReq.user!.companyId) },
         {
           $lookup: {
             from: "User",
@@ -150,9 +182,13 @@ router.get(
   "/:taskId",
   isAdminOrSupervisor as any,
   async (req: Request, res: Response) => {
+    const authReq = req as AuthRequest;
     try {
-      const taskId = toInt(req.params.taskId);
-      const task = await Task.findOne({ taskId });
+      const taskId = Number(req.params.taskId);
+      const task = await Task.findOne({
+        taskId,
+        ...(await companyTaskFilter(authReq.user!.companyId)),
+      });
 
       if (!task) return res.status(404).json({ message: "Task not found" });
 
@@ -171,21 +207,34 @@ router.put(
   "/:taskId",
   isAdminOrSupervisor as any,
   async (req: Request, res: Response) => {
+    const authReq = req as AuthRequest;
     try {
-      const taskId = toInt(req.params.taskId);
+      const taskId = Number(req.params.taskId);
       const { title, description, status, dueDate } = req.body;
 
-      const task = await Task.findOne({ taskId });
+      // Empty fields are left unchanged, as before.
+      const newDueDate = dueDate ? parseDate(dueDate) : null;
+      if (
+        (title && !isNonEmptyString(title)) ||
+        (description && !isNonEmptyString(description)) ||
+        (dueDate && newDueDate === null)
+      ) {
+        return res.status(400).json({ message: "Invalid field value" });
+      }
+      if (status && !VALID_STATUSES.includes(status)) {
+        return res.status(400).json({ message: "Invalid status value" });
+      }
+
+      const task = await Task.findOne({
+        taskId,
+        ...(await companyTaskFilter(authReq.user!.companyId)),
+      });
       if (!task) return res.status(404).json({ message: "Task not found" });
 
       if (title) task.title = title;
       if (description) task.description = description;
-      if (dueDate) task.dueDate = new Date(dueDate);
+      if (newDueDate) task.dueDate = newDueDate;
       if (status) {
-        const validStatuses = ["toDo", "inProgress", "done", "failed"];
-        if (!validStatuses.includes(status)) {
-          return res.status(400).json({ message: "Invalid status value" });
-        }
         task.status = status;
         if (status === "done") task.completedAt = new Date();
       }
@@ -211,10 +260,14 @@ router.delete(
   "/:taskId",
   isAdminOrSupervisor as any,
   async (req: Request, res: Response) => {
+    const authReq = req as AuthRequest;
     try {
-      const taskId = toInt(req.params.taskId);
+      const taskId = Number(req.params.taskId);
 
-      const task = await Task.findOneAndDelete({ taskId });
+      const task = await Task.findOneAndDelete({
+        taskId,
+        ...(await companyTaskFilter(authReq.user!.companyId)),
+      });
       if (!task) return res.status(404).json({ message: "Task not found" });
 
       res.json({ success: true, message: "Task deleted successfully" });
@@ -233,14 +286,11 @@ router.patch(
   async (req: Request, res: Response) => {
     const authReq = req as AuthRequest;
     try {
-      const taskId = toInt(req.params.taskId);
+      const taskId = Number(req.params.taskId);
       const { status } = req.body;
       const currentUserId = authReq.user!.userId;
 
-      console.log(`DEBUG: PATCH STATUS - Task ${taskId}, New Status ${status}, User ID ${currentUserId}`);
-
-      const validStatuses = ["toDo", "inProgress", "done", "failed"];
-      if (!validStatuses.includes(status)) {
+      if (!VALID_STATUSES.includes(status)) {
         return res.status(400).json({ message: "Invalid status value" });
       }
 
@@ -248,11 +298,8 @@ router.patch(
       const task = await Task.findOne({ taskId, assigneeId: currentUserId });
       
       if (!task) {
-        console.log(`DEBUG: Task ${taskId} NOT FOUND for User ${currentUserId}`);
         return res.status(404).json({ message: "Task not found or not assigned to you" });
       }
-
-      console.log(`DEBUG: Found task ${task.title}. Old status: ${task.status}. Updating to: ${status}`);
 
       task.status = status as any;
       if (status === "done") {
@@ -266,9 +313,9 @@ router.patch(
         message: "Status updated successfully",
         task,
       });
-    } catch (error: any) {
+    } catch (error) {
       console.error("Error updating task status:", error);
-      res.status(500).json({ message: "Error updating task status", error: error.message });
+      res.status(500).json({ message: "Error updating task status" });
     }
   }
 );

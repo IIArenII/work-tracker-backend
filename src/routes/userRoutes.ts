@@ -3,11 +3,29 @@ import bcrypt from "bcrypt";
 import { User } from "../models/User";
 import { Task } from "../models/Task";
 import { authenticateToken, isAdmin, isAdminOrSupervisor, AuthRequest } from "../middleware/auth";
+import { isIdUsedByOtherCompany } from "../utils/companyScope";
+import {
+  escapeRegex,
+  isDuplicateKeyError,
+  isNonEmptyString,
+  isUserRole,
+  isValidEmail,
+  parseId,
+  passwordProblem,
+} from "../utils/validation";
 
 const router = express.Router();
 
-const toInt = (val: string | string[]): number =>
-  parseInt(Array.isArray(val) ? val[0] : val);
+const MAX_LAST_USERS = 100;
+
+// Every :userId must be a positive integer.
+router.param("userId", (req, res, next, value) => {
+  if (parseId(value) === null) {
+    res.status(400).json({ message: "Invalid user id" });
+    return;
+  }
+  next();
+});
 
 router.use(authenticateToken as any);
 
@@ -18,18 +36,35 @@ router.post(
   "/register",
   isAdmin as any,
   async (req: Request, res: Response) => {
+    const authReq = req as AuthRequest;
     try {
-      const { userId, email, fullname, password, userRole } = req.body;
+      const { email, fullname, password, userRole } = req.body;
 
-      if (!userId || !email || !fullname || !password || !userRole) {
+      if (!req.body.userId || !email || !fullname || !password || !userRole) {
         return res.status(400).json({ message: "All fields are required" });
       }
+
+      const userId = parseId(req.body.userId);
+      if (userId === null || !isNonEmptyString(fullname)) {
+        return res.status(400).json({ message: "Invalid field value" });
+      }
+      if (!isValidEmail(email)) {
+        return res.status(400).json({ message: "Invalid email format" });
+      }
+      if (!isUserRole(userRole)) {
+        return res.status(400).json({ message: "Invalid role value" });
+      }
+      const problem = passwordProblem(password);
+      if (problem) return res.status(400).json({ message: problem });
 
       const existingUser = await User.findOne({
         $or: [{ email }, { userId: userId }],
       });
 
-      if (existingUser) {
+      if (
+        existingUser ||
+        (await isIdUsedByOtherCompany(userId, authReq.user!.companyId))
+      ) {
         return res
           .status(400)
           .json({ message: "User with this email or userId already exists" });
@@ -43,7 +78,8 @@ router.post(
         fullname,
         hashedPassword,
         userRole,
-        companyId: req.body.companyId || 1,
+        // Always the company of the admin; a companyId in the body is ignored.
+        companyId: authReq.user!.companyId,
       });
 
       res.status(201).json({
@@ -56,13 +92,14 @@ router.post(
           userRole: newUser.userRole,
         },
       });
-    } catch (error: any) {
-      console.error("DEBUG - Error creating user:", error);
-      res.status(500).json({
-        message: "Error creating user",
-        detail: error.message,
-        code: error.code,
-      });
+    } catch (error) {
+      if (isDuplicateKeyError(error)) {
+        return res
+          .status(400)
+          .json({ message: "User with this email or userId already exists" });
+      }
+      console.error("Error creating user:", error);
+      res.status(500).json({ message: "Error creating user" });
     }
   },
 );
@@ -71,8 +108,12 @@ router.post(
 // GET /api/users
 // ACCESS: Admin only
 router.get("/", isAdmin as any, async (req: Request, res: Response) => {
+  const authReq = req as AuthRequest;
   try {
-    const users = await User.find({}, { hashedPassword: 0 }).sort({
+    const users = await User.find(
+      { companyId: authReq.user!.companyId },
+      { hashedPassword: 0 },
+    ).sort({
       createdAt: -1,
     });
     res.json(users);
@@ -89,9 +130,13 @@ router.get(
   "/last/:limit",
   isAdmin as any,
   async (req: Request, res: Response) => {
+    const authReq = req as AuthRequest;
     try {
-      const limit = toInt(req.params.limit) || 10;
-      const users = await User.find({}, { hashedPassword: 0 })
+      const limit = Math.min(parseId(req.params.limit) ?? 10, MAX_LAST_USERS);
+      const users = await User.find(
+        { companyId: authReq.user!.companyId },
+        { hashedPassword: 0 },
+      )
         .sort({ createdAt: -1 })
         .limit(limit);
       res.json(users);
@@ -106,17 +151,26 @@ router.get(
 // GET /api/users/search
 // ACCESS: Admin + Supervisor
 router.get("/search", isAdminOrSupervisor as any, async (req: Request, res: Response) => {
+  const authReq = req as AuthRequest;
   try {
     const { q, role } = req.query;
 
-    const filter: Record<string, any> = {};
+    const filter: Record<string, any> = {
+      companyId: authReq.user!.companyId,
+    };
 
     if (q) {
-      filter.fullname = { $regex: q as string, $options: "i" };
+      if (!isNonEmptyString(q) || q.length > 100) {
+        return res.status(400).json({ message: "Invalid search text" });
+      }
+      filter.fullname = { $regex: escapeRegex(q), $options: "i" };
     }
 
     if (role) {
-      filter.userRole = role as string;
+      if (!isUserRole(role)) {
+        return res.status(400).json({ message: "Invalid role value" });
+      }
+      filter.userRole = role;
     }
 
     const users = await User.find(filter, { hashedPassword: 0 }).limit(10);
@@ -134,9 +188,10 @@ router.get(
   "/employees/stats",
   isAdminOrSupervisor as any,
   async (req: Request, res: Response) => {
+    const authReq = req as AuthRequest;
     try {
       const workers = await User.find(
-        { userRole: "worker" },
+        { userRole: "worker", companyId: authReq.user!.companyId },
         { hashedPassword: 0 }
       );
 
@@ -182,9 +237,13 @@ router.get(
 // GET /api/users/:userId
 // ACCESS: Admin only
 router.get("/:userId", isAdmin as any, async (req: Request, res: Response) => {
+  const authReq = req as AuthRequest;
   try {
-    const userId = toInt(req.params.userId);
-    const user = await User.findOne({ userId: userId }, { hashedPassword: 0 });
+    const userId = Number(req.params.userId);
+    const user = await User.findOne(
+      { userId, companyId: authReq.user!.companyId },
+      { hashedPassword: 0 },
+    );
 
     if (!user) return res.status(404).json({ message: "User not found" });
 
@@ -201,12 +260,29 @@ router.get("/:userId", isAdmin as any, async (req: Request, res: Response) => {
 router.put("/:userId", isAdmin as any, async (req: Request, res: Response) => {
   const authReq = req as AuthRequest;
   try {
-    const userId = toInt(req.params.userId);
-    const { email, fullname, userRole, companyId, password } = req.body;
+    const userId = Number(req.params.userId);
+    // A companyId in the body is ignored: users cannot change company.
+    const { email, fullname, userRole, password } = req.body;
 
     if (!authReq.user) return res.status(401).json({ message: "Unauthorized" });
 
-    const user = await User.findOne({ userId: userId });
+    // Empty fields are left unchanged, as before.
+    if (fullname && !isNonEmptyString(fullname)) {
+      return res.status(400).json({ message: "Invalid field value" });
+    }
+    if (email && !isValidEmail(email)) {
+      return res.status(400).json({ message: "Invalid email format" });
+    }
+    if (userRole && !isUserRole(userRole)) {
+      return res.status(400).json({ message: "Invalid role value" });
+    }
+    const problem = password ? passwordProblem(password) : null;
+    if (problem) return res.status(400).json({ message: problem });
+
+    const user = await User.findOne({
+      userId,
+      companyId: authReq.user.companyId,
+    }).select("+tokenVersion");
     if (!user) return res.status(404).json({ message: "User not found" });
 
     if (email) {
@@ -220,9 +296,9 @@ router.put("/:userId", isAdmin as any, async (req: Request, res: Response) => {
     }
     if (fullname) user.fullname = fullname;
     if (userRole) user.userRole = userRole;
-    if (companyId) user.companyId = companyId;
     if (password) {
       user.hashedPassword = await bcrypt.hash(password, 10);
+      user.tokenVersion += 1; // Ends sessions opened with the old password
     }
 
     await user.save();
@@ -239,6 +315,9 @@ router.put("/:userId", isAdmin as any, async (req: Request, res: Response) => {
       },
     });
   } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      return res.status(400).json({ message: "Email already in use" });
+    }
     console.error("Error updating user:", error);
     res.status(500).json({ message: "Error updating user" });
   }
@@ -253,7 +332,7 @@ router.delete(
   async (req: Request, res: Response) => {
     const authReq = req as AuthRequest;
     try {
-      const userId = toInt(req.params.userId);
+      const userId = Number(req.params.userId);
 
       if (!authReq.user)
         return res.status(401).json({ message: "Unauthorized" });
@@ -264,7 +343,10 @@ router.delete(
           .json({ message: "You cannot delete your own account" });
       }
 
-      const user = await User.findOneAndDelete({ userId: userId });
+      const user = await User.findOneAndDelete({
+        userId,
+        companyId: authReq.user.companyId,
+      });
       if (!user) return res.status(404).json({ message: "User not found" });
 
       res.json({ success: true, message: "User deleted successfully" });

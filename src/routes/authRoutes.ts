@@ -1,31 +1,50 @@
-import express, { Request, Response } from "express";
+import { randomBytes } from "crypto";
+import express, { NextFunction, Request, Response } from "express";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
 import { User } from "../models/User";
 import { authenticateToken } from "../middleware/auth";
+import {
+  createAccountLoginLimiter,
+  createClientLoginLimiter,
+} from "../middleware/loginLimit";
+import { getJwtSecret } from "../config/env";
+import { isNonEmptyString, isValidEmail } from "../utils/validation";
 
 const router = express.Router();
 
-router.post("/login", async (req: Request, res: Response) => {
+// Compared against when the email is unknown, so that both failures take the
+// same time.
+const DUMMY_HASH = bcrypt.hashSync(randomBytes(32).toString("hex"), 10);
+
+const checkLoginBody = (req: Request, res: Response, next: NextFunction) => {
+  const { email, password } = req.body;
+
+  if (!isNonEmptyString(email) || !isNonEmptyString(password)) {
+    return res.status(400).json({ message: "All fields are required" });
+  }
+  if (!isValidEmail(email)) {
+    return res.status(400).json({ message: "Invalid email format" });
+  }
+  next();
+};
+
+const loginGuards = [
+  checkLoginBody,
+  createClientLoginLimiter(),
+  createAccountLoginLimiter(),
+];
+
+router.post("/login", loginGuards, async (req: Request, res: Response) => {
   try {
     const { email, password } = req.body;
 
-    if (!email || !password) {
-      return res.status(400).json({ message: "All fields are required" });
-    }
-
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
-      return res.status(400).json({ message: "Invalid email format" });
-    }
-
-    const user = await User.findOne({ email });
-    if (!user) {
-      return res.status(400).json({ message: "Invalid email or password" });
-    }
-
-    const isMatch = await bcrypt.compare(password, user.hashedPassword);
-    if (!isMatch) {
+    const user = await User.findOne({ email }).select("+tokenVersion");
+    const isMatch = await bcrypt.compare(
+      password,
+      user?.hashedPassword ?? DUMMY_HASH,
+    );
+    if (!user || !isMatch) {
       return res.status(400).json({ message: "Invalid email or password" });
     }
 
@@ -36,9 +55,10 @@ router.post("/login", async (req: Request, res: Response) => {
         userRole: user.userRole,
         companyId: user.companyId,
         fullname: user.fullname,
+        tokenVersion: user.tokenVersion,
       },
-      process.env.JWT_SECRET!,
-      { expiresIn: "1d" },
+      getJwtSecret(),
+      { algorithm: "HS256", expiresIn: "1d", subject: String(user._id) },
     );
 
     res.cookie("token", token, {
