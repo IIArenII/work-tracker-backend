@@ -6,6 +6,8 @@ The original project was built together with [efeAky](https://github.com/efeAky)
 
 Weekly task planning for teams: an Express and MongoDB REST API with admin, supervisor and worker roles. The front end is in [work-tracker-frontend](https://github.com/IIArenII/work-tracker-frontend).
 
+The shared demo accounts (`demoworker@company.com` and `demosupervisor@company.com`) are view-only: the server refuses every change they try to make, never treats them as admin, and hides other users' email addresses from them.
+
 ## Development
 
 Copy `.env.example` to `.env` and fill it in. The server does not start without a `JWT_SECRET` of at least 32 characters.

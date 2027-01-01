@@ -1,7 +1,7 @@
 import express, { Request, Response } from "express";
 import { Task } from "../models/Task";
 import { User } from "../models/User";
-import { authenticateToken, isAdminOrSupervisor, AuthRequest } from "../middleware/auth";
+import { authenticateToken, isAdminOrSupervisor, refuseDemoWrites, AuthRequest } from "../middleware/auth";
 import { companyTaskFilter } from "../utils/companyScope";
 import { isNonEmptyString, parseDate, parseId } from "../utils/validation";
 
@@ -18,7 +18,7 @@ router.param("taskId", (req, res, next, value) => {
   next();
 });
 
-router.use(authenticateToken as any);
+router.use(authenticateToken as any, refuseDemoWrites);
 
 // ---------------------
 // POST /api/tasks/create

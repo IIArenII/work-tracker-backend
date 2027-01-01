@@ -3,6 +3,7 @@ import jwt from "jsonwebtoken";
 import { isValidObjectId } from "mongoose";
 import { getJwtSecret } from "../config/env";
 import { User } from "../models/User";
+import { effectiveRole, isDemoEmail } from "../utils/demoAccounts";
 
 export interface AuthRequest extends Request {
   user?: {
@@ -11,6 +12,7 @@ export interface AuthRequest extends Request {
     userRole: string;
     companyId: number;
     fullname: string;
+    isDemo: boolean;
   };
 }
 
@@ -55,11 +57,29 @@ export const authenticateToken = async (
   (req as AuthRequest).user = {
     userId: user.userId,
     email: user.email,
-    userRole: user.userRole,
+    userRole: effectiveRole(user),
     companyId: user.companyId,
     fullname: user.fullname,
+    isDemo: isDemoEmail(user.email),
   };
 
+  next();
+};
+
+const READ_METHODS = ["GET", "HEAD", "OPTIONS"];
+
+/** Lets demo accounts read only. Use it right after authenticateToken. */
+export const refuseDemoWrites = (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): void => {
+  if ((req as AuthRequest).user?.isDemo && !READ_METHODS.includes(req.method)) {
+    res
+      .status(403)
+      .json({ message: "Demo accounts are view-only", code: "DEMO_READ_ONLY" });
+    return;
+  }
   next();
 };
 

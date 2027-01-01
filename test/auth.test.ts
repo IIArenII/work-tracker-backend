@@ -27,6 +27,7 @@ test("login answers with the token, the user and an httpOnly cookie", async () =
     fullname: "User 2",
     userRole: "worker",
     companyId: 1,
+    isDemo: false,
   });
   assert.match(res.headers.get("set-cookie")!, /^token=.*HttpOnly/);
 

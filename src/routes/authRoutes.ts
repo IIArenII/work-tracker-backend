@@ -9,6 +9,7 @@ import {
   createClientLoginLimiter,
 } from "../middleware/loginLimit";
 import { getJwtSecret } from "../config/env";
+import { effectiveRole, isDemoEmail } from "../utils/demoAccounts";
 import { isNonEmptyString, isValidEmail } from "../utils/validation";
 
 const router = express.Router();
@@ -52,7 +53,7 @@ router.post("/login", loginGuards, async (req: Request, res: Response) => {
       {
         userId: user.userId,
         email: user.email,
-        userRole: user.userRole,
+        userRole: effectiveRole(user),
         companyId: user.companyId,
         fullname: user.fullname,
         tokenVersion: user.tokenVersion,
@@ -76,8 +77,9 @@ router.post("/login", loginGuards, async (req: Request, res: Response) => {
         userId: user.userId,
         email: user.email,
         fullname: user.fullname,
-        userRole: user.userRole,
+        userRole: effectiveRole(user),
         companyId: user.companyId,
+        isDemo: isDemoEmail(user.email),
       },
     });
   } catch (error) {
