@@ -3,6 +3,7 @@ import bcrypt from "bcrypt";
 import { User } from "../models/User";
 import { Task } from "../models/Task";
 import { authenticateToken, isAdmin, isAdminOrSupervisor, AuthRequest } from "../middleware/auth";
+import { isIdUsedByOtherCompany } from "../utils/companyScope";
 import {
   escapeRegex,
   isDuplicateKeyError,
@@ -60,7 +61,10 @@ router.post(
         $or: [{ email }, { userId: userId }],
       });
 
-      if (existingUser) {
+      if (
+        existingUser ||
+        (await isIdUsedByOtherCompany(userId, authReq.user!.companyId))
+      ) {
         return res
           .status(400)
           .json({ message: "User with this email or userId already exists" });

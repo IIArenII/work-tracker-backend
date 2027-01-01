@@ -1,3 +1,4 @@
+import { Task } from "../models/Task";
 import { User } from "../models/User";
 
 /**
@@ -10,4 +11,20 @@ export const companyTaskFilter = async (companyId: number) => {
   return {
     $or: [{ assigneeId: { $in: userIds } }, { assignorId: { $in: userIds } }],
   };
+};
+
+/**
+ * Tells whether tasks outside the company still refer to a user id, which
+ * happens after a user is deleted. Whoever gets that id would get those tasks.
+ */
+export const isIdUsedByOtherCompany = async (
+  userId: number,
+  companyId: number,
+): Promise<boolean> => {
+  const ownTasks = await companyTaskFilter(companyId);
+  const task = await Task.exists({
+    $or: [{ assigneeId: userId }, { assignorId: userId }],
+    $nor: ownTasks.$or,
+  });
+  return task !== null;
 };

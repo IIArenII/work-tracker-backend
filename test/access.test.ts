@@ -179,3 +179,14 @@ test("search text is matched literally and no password data is returned", async 
   assert.equal("hashedPassword" in found.body[0], false);
   assert.equal("tokenVersion" in found.body[0], false);
 });
+
+test("a new user cannot take over the tasks of another company's deleted user", async () => {
+  const body = newUser(999); // Task 101 of company 1 still refers to this id
+  const other = await call("POST", "/api/users/register", { token: tokens[11], body });
+  assert.equal(other.status, 400);
+  assert.equal(await User.exists({ userId: 999 }), null);
+
+  // The company that the tasks belong to can use the id again.
+  const own = await call("POST", "/api/users/register", { token: tokens[1], body });
+  assert.equal(own.status, 201);
+});
